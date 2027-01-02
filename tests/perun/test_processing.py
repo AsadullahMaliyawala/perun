@@ -623,3 +623,69 @@ def test_region_data_reports_gpu_memory():
 
     gpu_mem = run.regions["train_step"].metrics[MetricType.GPU_MEM]
     assert gpu_mem.mean == pytest.approx(8 * 2**30)
+
+
+def _host_with_cpu_usage(
+    host_id: str, ranks: list[int], usage: list[float]
+) -> DataNode:
+    t = np.arange(0, 7, 0.5, dtype=np.float32)
+    sensors = {
+        f"CPU_USAGE_{i}": DataNode(
+            id=f"CPU_USAGE_{i}",
+            type=NodeType.SENSOR,
+            device_type=DeviceType.CPU,
+            raw_data=RawData(
+                t,
+                np.full(t.shape, percent, dtype=np.float32),
+                _watt_md(Unit.SECOND),
+                _watt_md(Unit.PERCENT),
+            ),
+        )
+        for i, percent in enumerate(usage)
+    }
+    # A power sensor in the same group must not count as a utilization sensor.
+    sensors["CPU_0"] = DataNode(
+        id="CPU_0",
+        type=NodeType.SENSOR,
+        device_type=DeviceType.CPU,
+        raw_data=RawData(
+            t,
+            np.full(t.shape, 100.0, dtype=np.float32),
+            _watt_md(Unit.SECOND),
+            _watt_md(Unit.WATT),
+        ),
+    )
+    group = DataNode(
+        id="cpu",
+        type=NodeType.DEVICE_GROUP,
+        device_type=DeviceType.CPU,
+        nodes=sensors,
+    )
+    return DataNode(
+        id=host_id,
+        type=NodeType.NODE,
+        metadata={"mpi_ranks": ranks},
+        nodes={"cpu": group},
+    )
+
+
+def test_region_cpu_utilization_is_averaged_over_the_cpus():
+    hosts = {
+        "host-a": _host_with_cpu_usage("host-a", [0], [90.0, 80.0, 70.0, 60.0]),
+        "host-b": _host_with_cpu_usage("host-b", [1], [20.0, 40.0]),
+    }
+    run = DataNode(id="0", type=NodeType.RUN, nodes=hosts)
+    events = [2 * _NS, 4 * _NS]
+    run.add_region_data(
+        [_local_regions("host-a", 0, events), _local_regions("host-b", 0, events)], 0
+    )
+
+    process_data_node(run, _post_processing_config())
+
+    cpu_util = run.regions["train_step"].metrics[MetricType.CPU_UTIL]
+    # Same values as the hosts report, not the sum over their CPUs (300 and 60).
+    assert cpu_util.max == pytest.approx(75.0)
+    assert cpu_util.min == pytest.approx(30.0)
+    for host_id, percent in [("host-a", 75.0), ("host-b", 30.0)]:
+        host_util = hosts[host_id].metrics[MetricType.CPU_UTIL]
+        assert host_util.value == pytest.approx(percent)

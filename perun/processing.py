@@ -577,6 +577,14 @@ def process_regions_with_sensor_data(
                 or device_node.device_type == DeviceType.NET
                 or device_node.device_type == DeviceType.DISK
             ):
+                # Utilization is averaged over the sensors of the group, all other
+                # metrics are summed (see the aggregation in process_sensor_data).
+                n_util_sensors = sum(
+                    1
+                    for sensor_node in device_node.nodes.values()
+                    if sensor_node.raw_data
+                    and sensor_node.raw_data.v_md.unit == Unit.PERCENT
+                )
                 for sensor_node in device_node.nodes.values():
                     if sensor_node.raw_data:
                         raw_data = sensor_node.raw_data
@@ -614,8 +622,9 @@ def process_regions_with_sensor_data(
                                             )
                                             region_array_dict[MetricType.CPU_UTIL][0][  # type: ignore
                                                 region_idx
-                                            ][rank][i] += np.mean(
-                                                values, dtype="float32"
+                                            ][rank][i] += (
+                                                np.mean(values, dtype="float32")
+                                                / n_util_sensors
                                             )
                                             region_array_dict[MetricType.CPU_UTIL][
                                                 1
